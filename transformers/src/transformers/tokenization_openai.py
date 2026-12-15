@@ -21,13 +21,16 @@ import os
 import re
 from typing import List, Optional, Union
 
-from tokenizers import Tokenizer
-from tokenizers.decoders import BPEDecoder
-from tokenizers.implementations import BaseTokenizer
-from tokenizers.models import BPE
-from tokenizers.normalizers import BertNormalizer, Sequence, unicode_normalizer_from_str
-from tokenizers.pre_tokenizers import BertPreTokenizer
-from tokenizers.trainers import BpeTrainer
+try:
+    from tokenizers import Tokenizer
+    from tokenizers.decoders import BPEDecoder
+    from tokenizers.implementations import BaseTokenizer
+    from tokenizers.models import BPE
+    from tokenizers.normalizers import BertNormalizer, Sequence, unicode_normalizer_from_str
+    from tokenizers.pre_tokenizers import BertPreTokenizer
+    from tokenizers.trainers import BpeTrainer
+except ImportError:
+    BaseTokenizer = object
 
 from .tokenization_bert import BasicTokenizer
 from .tokenization_utils import PreTrainedTokenizer, PreTrainedTokenizerFast

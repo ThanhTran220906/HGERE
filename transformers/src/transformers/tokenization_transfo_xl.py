@@ -27,12 +27,16 @@ from collections import Counter, OrderedDict
 from typing import List, Optional, Tuple, Union
 
 import numpy as np
-from tokenizers import Encoding, Tokenizer
-from tokenizers.implementations import BaseTokenizer
-from tokenizers.models import WordLevel
-from tokenizers.normalizers import Lowercase, Sequence, unicode_normalizer_from_str
-from tokenizers.pre_tokenizers import CharDelimiterSplit, WhitespaceSplit
-from tokenizers.processors import BertProcessing
+try:
+    from tokenizers import Encoding, Tokenizer
+    from tokenizers.implementations import BaseTokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.normalizers import Lowercase, Sequence, unicode_normalizer_from_str
+    from tokenizers.pre_tokenizers import CharDelimiterSplit, WhitespaceSplit
+    from tokenizers.processors import BertProcessing
+except ImportError:
+    BaseTokenizer = object
+    Encoding = object
 
 from .file_utils import cached_path, is_torch_available
 from .tokenization_utils import PreTrainedTokenizer, PreTrainedTokenizerFast

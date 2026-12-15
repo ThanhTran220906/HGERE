@@ -20,8 +20,14 @@ import logging
 import os
 from functools import lru_cache
 
-import regex as re
-from tokenizers import ByteLevelBPETokenizer
+try:
+    import regex as re
+except ImportError:
+    import re
+try:
+    from tokenizers import ByteLevelBPETokenizer
+except ImportError:
+    ByteLevelBPETokenizer = None
 
 from .tokenization_utils import PreTrainedTokenizer, PreTrainedTokenizerFast
 

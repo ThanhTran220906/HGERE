@@ -1,4 +1,3 @@
-from distutils.command.build_scripts import first_line_re
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -7,7 +6,6 @@ from abc import ABC, abstractmethod
 from functools import reduce
 from typing import List, Union
 
-from einops import rearrange
 # from rotary_embedding_torch import RotaryEmbedding
 
 import pdb

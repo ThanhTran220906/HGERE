@@ -20,7 +20,10 @@ import logging
 import os
 import unicodedata
 
-from tokenizers import BertWordPieceTokenizer
+try:
+    from tokenizers import BertWordPieceTokenizer
+except ImportError:
+    BertWordPieceTokenizer = None
 
 from .tokenization_utils import PreTrainedTokenizer, PreTrainedTokenizerFast
 

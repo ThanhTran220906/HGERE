@@ -471,7 +471,10 @@ class PreTrainedModel(nn.Module, ModuleUtilsMixin):
 
         if state_dict is None and not from_tf:
             try:
-                state_dict = torch.load(resolved_archive_file, map_location="cpu")
+                try:
+                    state_dict = torch.load(resolved_archive_file, map_location="cpu", weights_only=False)
+                except TypeError:
+                    state_dict = torch.load(resolved_archive_file, map_location="cpu")
             except Exception:
                 raise OSError(
                     "Unable to load weights from pytorch checkpoint file. "

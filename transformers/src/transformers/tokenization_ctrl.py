@@ -19,7 +19,10 @@ import json
 import logging
 import os
 
-import regex as re
+try:
+    import regex as re
+except ImportError:
+    import re
 
 from .tokenization_utils import PreTrainedTokenizer
 

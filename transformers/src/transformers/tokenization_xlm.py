@@ -22,7 +22,10 @@ import re
 import sys
 import unicodedata
 
-import sacremoses as sm
+try:
+    import sacremoses as sm
+except ImportError:
+    sm = None
 
 from .tokenization_utils import PreTrainedTokenizer
 

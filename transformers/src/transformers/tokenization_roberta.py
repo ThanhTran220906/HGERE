@@ -17,7 +17,10 @@
 
 import logging
 
-from tokenizers.processors import RobertaProcessing
+try:
+    from tokenizers.processors import RobertaProcessing
+except ImportError:
+    RobertaProcessing = None
 
 from .tokenization_gpt2 import GPT2Tokenizer, GPT2TokenizerFast
 

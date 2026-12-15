@@ -166,3 +166,19 @@ slurm/
 logs/
 data/
 pretrained_models/
+output/
+
+# Kaggle packaging & large model/checkpoint artifacts
+kaggle_upload/
+*.zip
+*.tar.gz
+*.part
+pytorch_model.bin
+train_states.bin
+*.pt
+*.pth
+*.ckpt
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db

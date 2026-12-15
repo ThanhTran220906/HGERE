@@ -19,8 +19,6 @@
 import logging
 import math
 import os
-from symbol import factor
-from tkinter import E
 
 import torch
 from torch import nn

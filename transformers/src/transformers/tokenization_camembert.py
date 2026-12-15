@@ -19,7 +19,10 @@ import logging
 import os
 from shutil import copyfile
 
-import sentencepiece as spm
+try:
+    import sentencepiece as spm
+except ImportError:
+    spm = None
 
 from transformers.tokenization_utils import PreTrainedTokenizer
 
