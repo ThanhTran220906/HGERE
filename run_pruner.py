@@ -33,7 +33,21 @@ import torch
 from torch.utils.data import (DataLoader, RandomSampler, SequentialSampler,
                               TensorDataset)
 from torch.utils.data.distributed import DistributedSampler
-from tensorboardX import SummaryWriter
+try:
+    from tensorboardX import SummaryWriter
+except ImportError:
+    try:
+        from torch.utils.tensorboard import SummaryWriter
+    except ImportError:
+        class SummaryWriter:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def add_scalar(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
 from tqdm import tqdm, trange
 
 from transformers import (WEIGHTS_NAME, BertConfig,
@@ -512,6 +526,27 @@ def _rotate_checkpoints(logger, args, checkpoint_prefix, use_mtime=False):
         logger.info("Deleting older checkpoint [{}] due to args.save_total_limit".format(checkpoint))
         shutil.rmtree(checkpoint)
 
+def _make_autocast(enabled, dtype):
+    if not enabled:
+        from contextlib import nullcontext
+        return nullcontext()
+    if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
+        try:
+            return torch.amp.autocast("cuda", dtype=dtype)
+        except TypeError:
+            pass
+    return torch.cuda.amp.autocast(dtype=dtype)
+
+
+def _make_grad_scaler(enabled):
+    if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
+        try:
+            return torch.amp.GradScaler("cuda", enabled=enabled)
+        except TypeError:
+            pass
+    return torch.cuda.amp.GradScaler(enabled=enabled)
+
+
 def train(logger, args, model, tokenizer):
     """ Train the model """
     if args.local_rank in [-1, 0]:
@@ -573,12 +608,21 @@ def train(logger, args, model, tokenizer):
             optimizer, num_warmup_steps=args.warmup_steps, num_training_steps=t_total
         )
 
+    use_apex_amp = False
+    use_native_amp = False
+    amp_dtype = torch.float16
+    scaler = None
     if args.fp16:
         try:
             from apex import amp
+            model, optimizer = amp.initialize(model, optimizer, opt_level=args.fp16_opt_level)
+            use_apex_amp = True
         except ImportError:
-            raise ImportError("Please install apex from https://www.github.com/nvidia/apex to use fp16 training.")
-        model, optimizer = amp.initialize(model, optimizer, opt_level=args.fp16_opt_level)
+            use_native_amp = torch.cuda.is_available()
+            if use_native_amp:
+                amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                scaler = _make_grad_scaler(enabled=(amp_dtype == torch.float16))
+                logger.info(f"Using native PyTorch AMP with dtype={amp_dtype}")
     # ori_model = model
     # multi-gpu training (should be after apex fp16 initialization)
     if args.n_gpu > 1:
@@ -611,6 +655,7 @@ def train(logger, args, model, tokenizer):
 
     for epoch_num in train_iterator:
         logger.info(f"------------------Epoch {epoch_num} starts.-----------------")
+        epoch_t0 = time.time()
         logging_loss_steps_0, logging_loss_epoch = global_step, 0.0
         
         # if _ > 0 and (args.shuffle or args.group_edge or args.group_sort):  
@@ -636,7 +681,8 @@ def train(logger, args, model, tokenizer):
             if args.use_full_layer!=-1:
                 inputs['full_attention_mask']= batch[5]
 
-            outputs = model(**inputs)
+            with _make_autocast(use_native_amp, amp_dtype):
+                outputs = model(**inputs)
             loss = outputs[0]  # model outputs are always tuple in pytorch-transformers (see doc)
   
             if args.n_gpu > 1:
@@ -644,9 +690,11 @@ def train(logger, args, model, tokenizer):
             if args.gradient_accumulation_steps > 1:
                 loss = loss / args.gradient_accumulation_steps
 
-            if args.fp16:
+            if use_apex_amp:
                 with amp.scale_loss(loss, optimizer) as scaled_loss:
                     scaled_loss.backward()
+            elif use_native_amp and scaler is not None and scaler.is_enabled():
+                scaler.scale(loss).backward()
             else:
                 loss.backward()
 
@@ -655,20 +703,35 @@ def train(logger, args, model, tokenizer):
             logging_loss_epoch += loss.item()
 
             if (step + 1) % args.gradient_accumulation_steps == 0:
+                if use_native_amp and scaler is not None and scaler.is_enabled():
+                    scaler.unscale_(optimizer)
                 if args.max_grad_norm > 0:
-                    if args.fp16:
+                    if use_apex_amp:
                         torch.nn.utils.clip_grad_norm_(amp.master_params(optimizer), args.max_grad_norm)
                     else:
                         torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
 
-                optimizer.step()
-                if args.fp16:
-                    if amp._amp_state.loss_scalers[0]._unskipped != 0: # assuming you are using a single optimizer
+                if use_native_amp and scaler is not None and scaler.is_enabled():
+                    scale_before = scaler.get_scale()
+                    scaler.step(optimizer)
+                    scaler.update()
+                    if scaler.get_scale() >= scale_before:
                         scheduler.step()
                 else:
-                    scheduler.step()  # Update learning rate schedule
+                    optimizer.step()
+                    if use_apex_amp:
+                        if amp._amp_state.loss_scalers[0]._unskipped != 0: # assuming you are using a single optimizer
+                            scheduler.step()
+                    else:
+                        scheduler.step()  # Update learning rate schedule
                 model.zero_grad()
                 global_step += 1
+
+                if args.local_rank in [-1, 0] and (step == 0 or (step + 1) % 100 == 0 or (step + 1) == len(train_dataloader)):
+                    logger.info(
+                        f"Epoch {epoch_num} | step {step+1}/{len(train_dataloader)} | "
+                        f"loss={loss.item():.4f} | {(step+1)/max(time.time()-epoch_t0, 1e-6):.2f} it/s"
+                    )
 
                 if args.local_rank in [-1, 0] and args.logging_steps > 0 and global_step % args.logging_steps == 0:
                     # Log metrics
@@ -1028,6 +1091,8 @@ def evaluate(logger, args, model, tokenizer, file_path, prefix="",do_test=False)
     predict_ners_overlap = defaultdict(list)
 
     model.eval()
+    eval_amp = bool(args.fp16 and torch.cuda.is_available())
+    eval_amp_dtype = torch.bfloat16 if (eval_amp and torch.cuda.is_bf16_supported()) else torch.float16
 
     start_time = timeit.default_timer() 
        
@@ -1066,10 +1131,11 @@ def evaluate(logger, args, model, tokenizer, file_path, prefix="",do_test=False)
             if args.use_full_layer!=-1:
                 inputs['full_attention_mask']= batch[5]
 
-            outputs = model(**inputs)
+            with _make_autocast(eval_amp, eval_amp_dtype):
+                outputs = model(**inputs)
             gold_labels = (inputs['labels']>0).int()
             ent_masks = (inputs['labels']>-1).int()
-            ner_logits = outputs[1].squeeze(-1)
+            ner_logits = outputs[1].float().squeeze(-1)
             ner_probs = ner_logits.sigmoid()
             # NEG_INF = NEG_INF if ner_logits.dtype==torch.float32 else -1e4
             ner_probs = ner_probs.masked_fill(ent_masks==False, 0)

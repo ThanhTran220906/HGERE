@@ -496,7 +496,7 @@ class AttnSpanRepr(nn.Module):
 		attn_logits = self.attention_params(encoded_input) + attn_mask
 		# b x ns x ne --> b x ne x ns
 		attention_wts = nn.functional.softmax(attn_logits, dim=1).permute(0,2,1)
-		attention_term = torch.einsum('bes, bsd->bed', attention_wts, encoded_input)
+		attention_term = torch.einsum('bes, bsd->bed', attention_wts.to(encoded_input.dtype), encoded_input)
 		span_repr = self.output_proj(attention_term)
 
 		return span_repr

@@ -1425,7 +1425,7 @@ class AlbertForSpanMarkerNerPruner(AlbertPreTrainedModel):
 			loss_fct_ner = BCEWithLogitsLoss(reduction='none')
 			ner_mask = (labels>-1)
 			gold_entities = (labels>0).float()
-			masked_scores = ner_prediction_scores.squeeze(-1).masked_select(ner_mask).to(float)
+			masked_scores = ner_prediction_scores.squeeze(-1).masked_select(ner_mask).float()
 			masked_gold_entities = gold_entities.masked_select(ner_mask)
 			ner_loss = loss_fct_ner(masked_scores, masked_gold_entities).sum()/ner_mask.sum()
 			outputs = (ner_loss, ) + outputs

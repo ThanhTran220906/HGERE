@@ -1221,12 +1221,12 @@ def main():
             model = model_class.from_pretrained(checkpoint, config=config, args=args)
             model.to(args.device)
 
-            file_names  = (args.train_file, args.test_file)
+            file_names  = (args.train_file, args.dev_file, args.test_file)
             for file_name in file_names:
                 test_file = os.path.join(args.ner_prediction_dir, file_name)
                 if os.path.exists(test_file):
                     logger.info(f"Evaluate on {test_file}")
-                    result = evaluate(logger, args, model, tokenizer, file_path=test_file, prefix=global_step, do_test=(file_name==args.test_file))
+                    result = evaluate(logger, args, model, tokenizer, file_path=test_file, prefix=global_step, do_test=(file_name in (args.dev_file, args.test_file)))
                     dumps.append(f'--------------------------')
                     dumps.append(f'Test result of {test_file}')
                     dumps.append(str(result))
@@ -1255,7 +1255,7 @@ def main():
                 test_file = os.path.join(args.ner_prediction_dir, file_name)
                 if os.path.exists(test_file):
                     logger.info(f"Evaluate on {test_file}")
-                    result = evaluate(logger, args, model, tokenizer, file_path=test_file, prefix=global_step, do_test=(file_name==args.test_file))
+                    result = evaluate(logger, args, model, tokenizer, file_path=test_file, prefix=global_step, do_test=(file_name in (args.dev_file, args.test_file)))
                     dumps.append(f'--------------------------')
                     dumps.append(f'Test result of {test_file}')
                     dumps.append(str(result))

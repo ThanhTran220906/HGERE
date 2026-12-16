@@ -307,6 +307,7 @@ if is_torch_available():
         AlbertForACEBothSub,
         AlbertForSpanNER,
         AlbertForSpanMarkerNER,
+        AlbertForSpanMarkerNerPruner,
         AlbertForACEBothOneDropoutSub,
         AlBertForBaselines,
         AlbertForHyperGNN
