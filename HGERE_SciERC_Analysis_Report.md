@@ -457,7 +457,7 @@ Bảng dưới tổng hợp toàn bộ phân bố lỗi (trung bình trên mỗi
 
 ---
 
-## 9. Đề xuất hướng cải thiện và thực nghiệm cần bổ sung
+<!-- ## 9. Đề xuất hướng cải thiện và thực nghiệm cần bổ sung
 
 ### Hướng 1 *(Cải thiện Implementation để reproduction chính xác hơn)*: Sửa bug không shuffle, đánh giá mỗi epoch và đối chứng `float16` / `FP32` vs `bfloat16`
 1. **Vấn đề muốn giải quyết:** Overfitting nặng, `seed_45` bị khóa checkpoint sớm ở `ep = 8`, và khoảng cách `-1.45` đến `-1.90` điểm so với paper.
@@ -496,7 +496,81 @@ Bảng dưới tổng hợp toàn bộ phân bố lỗi (trung bình trên mỗi
 4. **Cách thay đổi cụ thể:** Mã hóa câu 1 lượt duy nhất (ví dụ backbone mạnh hơn như DeBERTa-v3 / modern scientific encoder + biaffine/biaxial span-pair attention) kết hợp **Sparse Hypergraph** chỉ dựng siêu cạnh bậc 2/3 trên top-$m$ cặp có điểm sơ bộ cao hoặc có kết nối ngắn trên cây cú pháp phụ thuộc.
 5. **Kết quả kỳ vọng:** Tăng tốc huấn luyện/suy luận `3–5×`, bỏ giới hạn cứng `K ≤ 18`, giảm nhiễu truyền tin từ các ứng viên Pruner sai.
 6. **Ablation cần làm:** So sánh tốc độ (`sents/sec`), VRAM đỉnh, và `Ent / Rel / Rel+` giữa Dense $O(K^3)$ Hypergraph và Sparse Top-$m$ Hypergraph trên SciERC và ACE05.
-7. **Chi phí & độ phức tạp:** Cao (thiết kế lại kiến trúc encoder và cơ chế batching đồ thị thưa).
+7. **Chi phí & độ phức tạp:** Cao (thiết kế lại kiến trúc encoder và cơ chế batching đồ thị thưa). -->
+
+### 8.3. Thực nghiệm cải tiến thăm dò trên HGERE (`seed_42`: R-Drop vs Balanced & Regularized)
+
+Để kiểm chứng các đề xuất cải thiện ở Mục 8, nhóm đã triển khai **100% opt-in qua cờ CLI** (không làm thay đổi hành vi mặc định của HGERE gốc) và chạy thăm dò trên **`seed_42`** với cùng đầu vào Span Pruner `scierc-scibert-45` trên GPU **NVIDIA RTX PRO 6000 (`bfloat16`)**:
+
+1. **`HGERE + R-Drop` (`--rdrop_alpha 1.0`):** Tại mỗi bước huấn luyện chạy 2 lượt forward với dropout khác nhau và bổ sung loss Symmetric KL-divergence lên cả `ner_logits` và `rel_logits` ([`run_hgnn.py`](run_hgnn.py#L216-L226,L455-L473)).
+2. **`HGERE Balanced & Regularized` (`scierc_scibert_balanced`):** Phối hợp 5 tinh chỉnh tốc độ `1×` nhắm trực tiếp vào các hạn chế hạng #1–#3 ở Mục 7.2:
+   - Sửa lỗi `Sampler.__iter__` không xáo trộn & bật `--shuffle` ([`utils/data.py`](utils/data.py#L131-L137,L690));
+   - Bật `--weight_decay 0.01` và `--eval_epochs 1` (chấm đủ 30/30 epochs thay vì 10/30);
+   - Bật `--mask_diag` bỏ các cặp tự nối `sub == obj` bằng `ignore_index = -1` ([`utils/data.py`](utils/data.py#L496-L499));
+   - Kích hoạt `--use_alpha_weight --alpha 0.6` truyền trọng số `self.alpha` vào `CrossEntropyLoss` ([`modeling_bert.py`](transformers/src/transformers/modeling_bert.py#L4524-L4530)) để cân bằng lớp `NIL` (`>96%`);
+   - Bật `--filter_nil_rel` khi giải mã ([`run_hgnn.py`](run_hgnn.py#L729-L730)) để loại bỏ quan hệ có đầu mút bị gán `NIL`.
+
+| Cấu hình (`scierc-scibert-45`) | Train Rel+ | Dev Rel+ | **Test Ent F1** (`P / R`) | **Test Rel F1** (`P / R`) | **Test Rel+ F1** (`P+ / R+`) | Thời gian |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Baseline `phase2_only` (`seed_42`) | — | `46.79` | `73.67` (`73.45 / 73.89`) | `54.88` (`60.07 / 50.51`) | `42.94` (`47.01 / 39.53`) | `51.00p` |
+| Baseline `phase2_only` *(TB 5 seeds)* | `97.44` | `47.55 ± 1.07` | `73.45 ± 0.65` | `53.94 ± 1.14` (`59.46 / 49.43`) | `41.70 ± 0.98` (`45.95 / 38.21`) | `51.38p` |
+| `HGERE + R-Drop (alpha=1.0)` (`seed_42`) | `99.34` | **`48.64`** | `73.49` (`73.69 / 73.29`) | `55.01` (`58.58 / 51.85`) | `41.61` (`44.32 / 39.22`) | `89.65p` |
+| **`HGERE Balanced`** (`seed_42`) | `99.23` | `47.95` | **`73.92`** (`73.83 / 74.01`) | **`55.92`** (`57.05 / 54.83`) | **`43.46`** (`44.34 / 42.61`) | **`53.84p`** |
+| *Paper gốc Table 1 (`HGERE⋆`, TB 5 seeds)* | — | — | *74.9* | *55.7* | *43.6* | — |
+
+**Nhận xét & Khuyến nghị thực nghiệm:**
+- **R-Drop chưa giải quyết đúng điểm nghẽn:** Tốn thời gian gấp **`1.76×`** (`89.65p/seed`), `Train Rel+` vẫn đạt `99.34%`, `Dev → Test` tụt mạnh (`48.64% → 41.61%`), và độ tụt `Rel → Rel+` tăng lên `-13.40` điểm dù `Rel F1` tăng nhẹ (`55.01%`).
+- **`HGERE Balanced` cải thiện toàn diện ở tốc độ `1×` (`53.84p/seed`):** Đưa `Rel P / R` về trạng thái cân bằng (`57.05 / 54.83` so với `60.07 / 50.51` ở `seed_42` gốc), nâng `Rel Recall` thêm **`+4.32` điểm** (`+5.40` so với TB baseline), đưa **`Rel F1 = 55.92%`** vượt mốc công bố (`55.7%`) và **`Rel+ F1 = 43.46%`** tăng **`+0.52`** so với `seed_42` tốt nhất của baseline (`+1.76` so với TB baseline `41.70%`), gần chạm ngưỡng công bố `43.6%`.
+- *(Lưu ý khoa học: Đây mới là kết quả thăm dò trên **1 seed (`seed_42`)** — cần chạy đủ **5 seeds `42..46`** (~`4.5 giờ` tổng) để báo cáo `Mean ± Std` và khẳng định mức cải thiện thống kê.)*
+
+---
+
+## 9. Đối chứng thực nghiệm với Baseline truyền thống (`CRF + SVM`)
+
+Để đánh giá công bằng bước nhảy vọt của kiến trúc học sâu 2 giai đoạn **HGERE** so với phương pháp Học máy truyền thống (*feature engineering*), nhóm đã xây dựng từ đầu hệ thống **CRF + Linear SVM** hoàn toàn độc lập tại [`baselines/crf_svm/`](baselines/crf_svm) (không dùng BERT/SciBERT hay embeddings tiền huấn luyện, không chỉnh sửa mã nguồn HGERE, và dùng chung 100% split và chuẩn đánh giá của HGERE).
+
+### 9.1. Kiến trúc, bộ đặc trưng & quy trình chống rò rỉ dữ liệu
+1. **Giai đoạn 1 — NER bằng Linear-Chain CRF ([`crf_model.py`](baselines/crf_svm/crf_model.py), [`ner_features.py`](baselines/crf_svm/ner_features.py)):**
+   - Gán nhãn chuỗi theo lược đồ **BIO** (13 nhãn cho 6 loại thực thể SciERC; `61/5.598` thực thể lồng nhau trên Train giữ span dài nhất; Dev/Test chấm trên toàn bộ gold `811` / `1.685` thực thể). Huấn luyện bằng L-BFGS (`python-crfsuite`, `c1=0.1, c2=0.1, max_iterations=100, all_possible_transitions=True`).
+   - Bộ đặc trưng thủ công: **Token-level** (từ gốc/thường, prefix/suffix `1–4`, capitalization, chữ số, gạch nối, acronym, hậu tố khoa học, `word_shape`, độ dài, vị trí tương đối), **Contextual (`±2`)** (cửa sổ 2 từ hai phía, word/POS bigram & trigram), và **Linguistic** (NLTK Penn POS tag, WordNet lemma, shallow phrase `NP/VP/PP/CONJ`).
+2. **Giai đoạn 2 — RE bằng Multiclass `LinearSVC` ([`svm_model.py`](baselines/crf_svm/svm_model.py), [`relation_features.py`](baselines/crf_svm/relation_features.py)):**
+   - Sinh cặp phân biệt `(e1, e2)` theo thứ tự xuất hiện trong câu (`e1 < e2`), phân loại vào **13 lớp hướng** (`NONE`, `CONJUNCTION`, `COMPARE`, 5 lớp chiều xuôi, 5 lớp chiều ngược `_REV`), đảm bảo không trùng lặp và không mâu thuẫn hai chiều.
+   - Bộ đặc trưng: **Lexical** (head word ước lượng theo giới từ NP, surface, chuỗi từ/cue keywords chen giữa, ngữ cảnh `±2`), **Entity** (loại thực thể, cặp loại, độ dài, khoảng cách bin, liền kề/chồng lấn, số thực thể chen giữa), **Syntactic** (POS head, chuỗi POS chen giữa, động từ/giới từ kích hoạt, cùng cụm NP), và **Contextual TF-IDF** (`between` + câu gắn thẻ loại `__E1_<TYPE>__`/`__E2_<TYPE>__`) ghép với `DictVectorizer` vào `LinearSVC(C=0.05, class_weight="balanced")` (chọn thuần trên Dev `seed=42`: đạt `Pred Rel+ = 14.90%` / `Gold Rel = 56.87%`, vượt các mức `C=0.1..1.0` và `class_weight=None`).
+3. **Ngăn chặn rò rỉ dữ liệu & Kiểm chứng evaluator:**
+   - Tách rõ **Gold Entity Setting** (train/eval trên thực thể gold) và **Predicted Entity Setting** (dùng **5-fold Document-Level Out-of-Fold CRF** trên 350 tài liệu Train để tạo cặp huấn luyện cho SVM, sau đó đánh giá trên thực thể CRF dự đoán ở Test); toàn bộ vectorizer chỉ `fit` trên Train và bỏ qua hoàn toàn trường `predicted_ner` của SciBERT Pruner.
+   - Hàm đánh giá [`evaluate.py`](baselines/crf_svm/evaluate.py) đã được kiểm chứng khớp **100.00%** với `run_hgnn.py` trên dự đoán `seed_42` của HGERE (`Ent = 73.67 | Rel = 54.88 | Rel+ = 42.94`).
+
+### 9.2. Kết quả thực nghiệm 5 seeds (`13, 21, 42, 87, 100`) & Bảng đối chiếu với HGERE
+Trích xuất trực tiếp từ [`per_seed_results.csv`](baselines/crf_svm/outputs/per_seed_results.csv), [`summary_results.csv`](baselines/crf_svm/outputs/summary_results.csv) và [`summary_results.json`](baselines/crf_svm/outputs/summary_results.json):
+
+| Seed | CRF Ent F1 (`P / R`) | Gold SVM Rel F1 (`P / R`) | Pred CRF+SVM Rel F1 (`P / R`) | Pred CRF+SVM Rel+ F1 (`P+ / R+`) | Train E2E (CPU, s) | Inf Test (CPU, s) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `13` | `52.29` (`56.91 / 48.37`) | `59.18` (`59.12 / 59.24`) | **`22.12`** (`41.41 / 15.09`) | **`14.30`** (`26.76 / 9.75`) | `204.29` | `1.15` |
+| `21` | `52.29` (`56.91 / 48.37`) | `59.18` (`59.12 / 59.24`) | `19.80` (`37.54 / 13.45`) | `12.40` (`23.50 / 8.42`) | `207.58` | `1.05` |
+| `42` | `52.29` (`56.91 / 48.37`) | `59.18` (`59.12 / 59.24`) | `20.42` (`38.79 / 13.86`) | `13.46` (`25.57 / 9.14`) | `268.50` | `1.33` |
+| `87` | `52.29` (`56.91 / 48.37`) | `59.18` (`59.12 / 59.24`) | `21.27` (`39.34 / 14.58`) | `13.33` (`24.65 / 9.14`) | `224.96` | `1.13` |
+| `100` | `52.29` (`56.91 / 48.37`) | `59.18` (`59.12 / 59.24`) | `21.22` (`41.37 / 14.27`) | `13.44` (`26.19 / 9.03`) | `201.01` | `1.10` |
+| **Mean ± Std** | **`52.29 ± 0.00`** | **`59.18 ± 0.00`** | **`20.97 ± 0.89`** | **`13.39 ± 0.67`** | **`221.27 ± 27.98`** (`3.7p`) | **`1.15 ± 0.11`** |
+
+*(Ghi chú: L-BFGS CRF và `LinearSVC` giải bài toán tối ưu lồi xác định nên `Std = 0.00` trên cùng dữ liệu; độ dao động `Std = 0.89 / 0.67` ở Predicted Entity Setting xuất phát từ phân hoạch 5-fold OOF CRF theo từng random seed.)*
+
+| Phương pháp / Thiết lập | Phần cứng | Thời gian Train / seed | Thời gian Inf Test | **Test Ent F1** | **Test Rel F1** | **Test Rel+ F1** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **CRF + SVM (Gold Entity Setting)** | CPU | `49.2s` *(CRF+SVM)* | `<1.2s` | *(Oracle 100)* | **`59.18 ± 0.00`** | **`59.18 ± 0.00`** |
+| **CRF + SVM (Predicted Entity Setting)** | CPU | **`3.7 phút`** (`221.27s`) | **`1.15s`** | `52.29 ± 0.00` | `20.97 ± 0.89` | **`13.39 ± 0.67`** |
+| **HGERE (Full Pipeline Reproduction)** | RTX PRO 6000 | `56.4 phút` | `~49s` | **`73.59 ± 0.21`** | **`54.15 ± 0.82`** | `41.03 ± 1.02` |
+| **HGERE (Phase-2 Only Reproduction)** | RTX PRO 6000 | `51.4 phút` | `~46s` | `73.45 ± 0.65` | `53.94 ± 1.14` | **`41.70 ± 0.98`** |
+| **HGERE⋆ (Paper Table 1)** | GPU | — | — | `74.9` | `55.7` | `43.6` |
+
+### 9.3. Phân tích đặc trưng, khoảng cách & cơ chế lỗi (`CRF + SVM` vs `HGERE`)
+1. **Stage 1 CRF NER (`52.29%` F1, `815/1.685` TP):**
+   - *Đặc trưng mạnh nhất:* Trọng số chuyển tiếp nhãn `B→I` cùng loại (`B-Task→I-Task = 9.44`, `B-OtherScientificTerm→I-OtherScientificTerm = 9.21`, `B-Material→I-Material = 8.76`, `B-Method→I-Method = 8.46`) và các từ khóa ngữ cảnh (`lemma:classifier→B-Method`, `ctx[-2].lemma:task→B-Task`, `ctx[+1].lemma:result→B-Task`).
+   - *Phân rã lỗi & OOV:* Trong `870` thực thể gold bị mất, gồm **`355` bỏ sót hoàn toàn (`missed_fn`)**, **`319` sai biên (`boundary_error_fn` + `283` boundary FP)**, và **`196` sai loại** (chủ yếu `Method↔Task`: `53`, `Method↔OtherScientificTerm`: `52`). Kết quả theo lớp: `Generic = 63.06%`, `Method = 57.58%`, `Material = 51.77%`, `OtherScientificTerm = 47.41%`, `Task = 46.12%`, `Metric = 44.44%`. Đặc biệt, Test có `562/1.685` (**`33.4%`**) thực thể chứa từ OOV: Recall nhóm in-vocab đạt **`52.54%`** (`590/1.123`) nhưng nhóm **OOV tụt xuống `40.04%`** (`225/562`, `-12.50` điểm).
+2. **Stage 2 SVM RE — Hiệu năng theo lớp, khoảng cách & lan truyền lỗi NER:**
+   - *Theo loại quan hệ (Gold / Pred `Rel` / Pred `Rel+`):* `CONJUNCTION` (`75.76%` / `31.46%` / `18.07%`), `HYPONYM-OF` (`69.23%` / `25.11%` / `12.78%`), `USED-FOR` (`60.15%` / `22.07%` / `14.77%`), `EVALUATE-FOR` (`53.33%` / `11.55%` / `9.86%`), `COMPARE` (`47.89%` / `15.82%` / `12.38%`), `FEATURE-OF` (`39.34%` / `6.04%` / `2.99%`), `PART-OF` (`30.11%` / `10.37%` / `3.81%`).
+   - *Theo khoảng cách:* Giảm rất dốc khi hai thực thể xa nhau — Gold SVM: `0–2` (`69.55%`), `3–5` (`57.73%`), `6–10` (`47.41%`), `11–15` (`47.24%`), `16+` (**`17.65%`**, R=`10.91%`); Predicted CRF+SVM (`Rel` / `Rel+`): `0–2` (`30.34% / 18.16%`), `3–5` (`20.53% / 13.77%`), `6–10` (`8.93% / 7.75%`), `11–15` (`2.17% / 1.74%`), `16+` (**`1.33% / 1.33%`**).
+   - *Tác động dây chuyền từ lỗi NER (tại sao `59.18% → 13.39%`):* Trong `974` quan hệ gold trên Test, có tới **`593.0` (`60.9%`)** bị **mất ngay trước khi SVM chạy** vì CRF bỏ sót hoặc lệch biên ít nhất 1 đầu mút; **`242.2 ± 6.2` (`24.9%`)** bị SVM bỏ lỡ trên các cặp đúng biên; và trong `138.8` quan hệ SVM đoán đúng (`Rel`), tiếp tục mất thêm **`50.2 ± 2.8` (`36.2%` Rel TP)** do CRF đoán sai loại thực thể (`Rel → Rel+`), chỉ còn **`88.6 ± 4.6` (`9.10%` Recall)** đạt `Rel+ TP`.
+3. **Kết luận đối chứng với HGERE:** Ở thiết lập End-to-End, HGERE vượt CRF+SVM **`+21.2–21.3`** điểm `Ent F1`, **`+33.0–33.2`** điểm `Rel F1`, và **`+27.6–28.3`** điểm `Rel+ F1`, chứng minh giá trị cốt lõi của (i) biểu diễn ngữ cảnh SciBERT giải quyết `33.4%` từ OOV và cụm danh từ dài, (ii) **Span Pruner** (`99.23%` recall) thay cho BIO CRF (`48.37%` recall) giúp triệt tiêu nghẽn `60.9%` mất quan hệ do sai biên NER, và (iii) Hypergraph tương tác bậc cao. Ngược lại, CRF+SVM có ưu thế vượt trội về chi phí (`CPU 3.7 phút` train, `1.15s` inference so với GPU `51–56 phút` train, `48s` eval) và vẫn đạt `59.18%` F1 khi có thực thể Gold (vượt trội ở lớp `FEATURE-OF = 39.34%` nhờ `class_weight="balanced"`).
 
 ---
 
@@ -510,24 +584,26 @@ Bảng dưới tổng hợp toàn bộ phân bố lỗi (trung bình trên mỗi
 - **Pretrained Language Model:** `allenai/scibert_scivocab_uncased` tải từ HuggingFace — https://huggingface.co/allenai/scibert_scivocab_uncased.
 
 ### 10.2. Phân định phần kế thừa nguyên bản và phần nhóm tự viết / chỉnh sửa
-Đối chiếu trực tiếp bằng `git diff --stat d9ebc8b` cho thấy tổng thay đổi gồm **`21` tệp** (`+1.873` dòng thêm, `-65` dòng xóa) cộng thêm file báo cáo này. **Toàn bộ kiến trúc mạng (`BertForSpanMarkerNerPruner`, `BertForHyperGNN`, `HyperGNNHybridGraph`, `CPDTrilinear`, `BiafEncoder`, `BiSpanRepr`, `AttnSpanRepr`), công thức loss, thư mục dữ liệu & tiền xử lý (`utils/data.py`), và toàn bộ shell script (`shells/`) được giữ nguyên 100% từ mã nguồn gốc của tác giả.**
+Đối chiếu trực tiếp bằng `git diff --stat d9ebc8b` cộng thêm thư mục [`baselines/crf_svm/`](baselines/crf_svm) và file báo cáo này cho thấy **toàn bộ kiến trúc mạng (`BertForSpanMarkerNerPruner`, `BertForHyperGNN`, `HyperGNNHybridGraph`, `CPDTrilinear`, `BiafEncoder`, `BiSpanRepr`, `AttnSpanRepr`), công thức loss mặc định, và toàn bộ shell script (`shells/`) được giữ nguyên 100% từ mã nguồn gốc của tác giả.** Các cải tiến thử nghiệm (`--rdrop_alpha`, `--shuffle`, `--mask_diag`, `--use_alpha_weight`, `--filter_nil_rel`) đều là **opt-in mặc định TẮT**.
 
 #### A. Các thành phần nhóm tự viết mới hoàn toàn
 | Tệp | Mục đích & Nội dung do nhóm tự viết |
 | :--- | :--- |
 | [`prepare_kaggle_datasets.py`](prepare_kaggle_datasets.py) *(232 dòng)* | Script tải các pretrained models từ HuggingFace về `pretrained_models/` và đóng gói thành `hgere-code.zip` + `hgere-pretrained-models.zip` phục vụ upload lên Kaggle chạy offline. |
 | [`kaggle_hgere_reproduce.ipynb`](kaggle_hgere_reproduce.ipynb) *(1.387 dòng)* | Notebook điều phối chạy tự động trên Kaggle Offline GPU: hỗ trợ cả **Full 2-Stage Pipeline** (`RUN_PHASE1_PRUNER = True`, tự chạy Phase 1 `run_pruner.py` 5 seeds → chọn best dev recall → chạy Phase 2 `run_hgnn.py` 5 seeds) lẫn **Phase-2 Only**; tự dò `/kaggle/input/`, hot-patch tương thích ngay trên `/tmp/HGERE`, hỗ trợ resume từng seed/fold, lưu log + `ent_pred_*.json` + `pred_*.json` (cả `dev` & `test`), tính Mean ± Std và nén output. |
-| [`HGERE_SciERC_Analysis_Report.md`](HGERE_SciERC_Analysis_Report.md) | Báo cáo phân tích khoa học, tổng hợp & đối chiếu cả hai kịch bản (`phase2_only` và `full_pipeline`), thống kê per-seed / per-epoch / per-class / per-cohort và phân tích lỗi trên 551 câu test × 5 seeds. |
+| [`HGERE_SciERC_Analysis_Report.md`](HGERE_SciERC_Analysis_Report.md) | Báo cáo phân tích khoa học, tổng hợp & đối chiếu HGERE (`phase2_only`, `full_pipeline`) với baseline truyền thống (`baselines/crf_svm/`), thống kê per-seed / per-epoch / per-class / per-cohort và phân tích lỗi trên 551 câu test × 5 seeds. |
+| [`baselines/crf_svm/`](baselines/crf_svm) *(12 tệp)* | Hệ thống **CRF + Linear SVM Baseline** độc lập do nhóm xây dựng từ đầu ([`config.py`](baselines/crf_svm/config.py), [`data_loader.py`](baselines/crf_svm/data_loader.py), [`preprocessing.py`](baselines/crf_svm/preprocessing.py), [`ner_features.py`](baselines/crf_svm/ner_features.py), [`crf_model.py`](baselines/crf_svm/crf_model.py), [`relation_features.py`](baselines/crf_svm/relation_features.py), [`svm_model.py`](baselines/crf_svm/svm_model.py), [`evaluate.py`](baselines/crf_svm/evaluate.py), [`train.py`](baselines/crf_svm/train.py), [`run_experiments.py`](baselines/crf_svm/run_experiments.py), [`README.md`](baselines/crf_svm/README.md), [`__init__.py`](baselines/crf_svm/__init__.py)), kèm kết quả 5 seeds trong [`baselines/crf_svm/outputs/`](baselines/crf_svm/outputs). |
 
 #### B. Các tệp kế thừa từ repo gốc và phần nhóm chỉnh sửa để tương thích môi trường
 | Tệp gốc | Phần kế thừa nguyên bản | Phần nhóm chỉnh sửa & lý do |
 | :--- | :--- | :--- |
-| [`run_hgnn.py`](run_hgnn.py) *(+88 / -17 dòng)* | Toàn bộ vòng train/eval, `evaluate()`, logic decode và tính metric F1 giữ nguyên 100% | (1) Thêm fallback `SummaryWriter` khi thiếu `tensorboardX`; (2) Thêm `weights_only=False` trong `torch.load` cho PyTorch 2.6+; (3) Bổ sung **native PyTorch AMP (`bfloat16`/`float16`)** khi thiếu NVIDIA `apex`, ép `.float()` trước `.cpu().numpy()`, in log mỗi 50 steps; (4) Thêm `args.dev_file` vào bước dump để lưu cả `pred_ent_pred_dev*.json` phục vụ phân tích tập dev. |
+| [`run_hgnn.py`](run_hgnn.py) | Toàn bộ vòng train/eval, `evaluate()`, logic decode và tính metric F1 giữ nguyên 100% (mặc định tắt các cờ mở rộng) | (1) Fallback `SummaryWriter`; (2) `weights_only=False` cho PyTorch 2.6+; (3) **Native PyTorch AMP (`bfloat16`/`float16`)**, ép `.float()` khi eval, log mỗi 50 steps; (4) Xuất thêm `pred_ent_pred_dev*.json`; (5) Thêm cờ opt-in thử nghiệm `--rdrop_alpha`, `--mask_diag`, `--use_alpha_weight`, `--filter_nil_rel`. |
+| [`utils/data.py`](utils/data.py#L131-L137,L496-L499,L690) | Toàn bộ logic đọc dữ liệu, tạo marker và collation giữ nguyên 100% khi không bật `--shuffle` / `--mask_diag` | Sửa `Sampler.__iter__` dùng `torch.randperm` khi `--shuffle` và thêm nhánh opt-in `--mask_diag` (`ignore_index=-1` cho cặp `sub == obj`). |
 | [`run_pruner.py`](run_pruner.py) *(+78 / -12 dòng)* | Toàn bộ pipeline tạo candidate span, top-k pruning, `evaluate()` và xuất `ent_pred_*.json` giữ nguyên 100% | (1) Fallback `SummaryWriter`; (2) Bổ sung **native PyTorch AMP (`bfloat16`/`float16`)** khi thiếu `apex`; (3) Ép `outputs[1].float()` ở `evaluate()`; (4) In log tiến độ mỗi 100 steps. |
 | [`__init__.py`](transformers/src/transformers/__init__.py#L308-L312) *(+1 dòng)* | Toàn bộ danh sách export của vendored `transformers 2.5.1` | Bổ sung export `AlbertForSpanMarkerNerPruner` (class đã tồn tại trong `modeling_albert.py` nhưng repo gốc thiếu dòng export này khiến `run_pruner.py` lỗi `ImportError` ngay khi chạy). |
 | [`optimization.py`](transformers/src/transformers/optimization.py#L155-L176) *(+4 / -4 dòng)* | Thuật toán `AdamW` gốc của `transformers 2.5.1` | Chuyển 4 phép toán in-place từ dạng truyền tham số vị trí cũ (`add_(alpha, t)`) sang keyword (`add_(t, alpha=...)`, `addcmul_(..., value=...)`, `addcdiv_(..., value=...)`) bị lỗi trên PyTorch 2.x. |
 | [`modeling_utils.py`](transformers/src/transformers/modeling_utils.py#L473-L478) *(+4 / -1 dòng)* | Logic load trọng số `PreTrainedModel` | Thêm `weights_only=False` với fallback cho PyTorch 2.6+. |
-| [`modeling_bert.py`](transformers/src/transformers/modeling_bert.py#L19-L23,L4079) & [`modeling_albert.py`](transformers/src/transformers/modeling_albert.py#L1428) | Toàn bộ kiến trúc `BertForHyperGNN`, `BertForSpanMarkerNerPruner`, `AlbertForHyperGNN`, `AlbertForSpanMarkerNerPruner` giữ nguyên 100% | Xóa 2 dòng `import` thừa bị bỏ trên Python 3.10+ (`symbol`, `tkinter`); đổi `.to(float)` (`float64`) sang `.float()` (`float32`) ở `masked_scores` trong `BCEWithLogitsLoss` của Pruner để tránh lệch dtype khi chạy AMP. |
+| [`modeling_bert.py`](transformers/src/transformers/modeling_bert.py#L19-L23,L4079,L4524-L4530) & [`modeling_albert.py`](transformers/src/transformers/modeling_albert.py#L1428) | Toàn bộ kiến trúc `BertForHyperGNN`, `BertForSpanMarkerNerPruner`, `AlbertForHyperGNN`, `AlbertForSpanMarkerNerPruner` giữ nguyên 100% | Xóa 2 dòng `import` thừa bị bỏ trên Python 3.10+ (`symbol`, `tkinter`); đổi `.to(float)` (`float64`) sang `.float()` (`float32`) ở Pruner; thêm nhánh opt-in `--use_alpha_weight` truyền `self.alpha` vào `CrossEntropyLoss` của `BertForHyperGNN`. |
 | [`modules.py`](transformers/src/transformers/modules.py#L1-L10,L499) *(+1 / -3 dòng)* | Toàn bộ các module `HyperGNN*`, `CPDTrilinear`, `BiafEncoder`, `BiSpanRepr`, `AttnSpanRepr` giữ nguyên 100% | Xóa 2 dòng `import` thừa không sử dụng (`distutils`, `einops`) gây lỗi trên Python 3.12; ép `attention_wts.to(encoded_input.dtype)` trong `AttnSpanRepr.forward` để tránh lỗi mismatch `Float`/`BFloat16` dưới AMP. |
 | [`file_utils.py`](transformers/src/transformers/file_utils.py#L22-L29) & 9 tệp `tokenization_*.py` | Toàn bộ logic tokenizer và cấu hình | Bọc `try ... except ImportError` cho các gói không dùng tới trên môi trường offline (`boto3`, `tokenizers==0.5.2`, `sacremoses`, `regex`, `sentencepiece` ở mức top-level). |
 | [`.gitignore`](.gitignore#L168-L185) *(+16 dòng)* | Cấu hình gốc của tác giả | Bổ sung ignore `kaggle_upload/`, `*.zip`, `*.tar.gz`, `pytorch_model.bin`, `train_states.bin` để tránh đẩy tệp nặng lên GitHub (giữ theo dõi `output/`). |
@@ -540,4 +616,4 @@ Qua thực nghiệm 5 random seeds (`42–46`) trên **SciERC** với backbone *
 
 1. **Giá trị cốt lõi được chứng minh rõ ràng:** Thiết kế kết hợp **High-Recall Span Pruner** (`99.23%` Ent Recall, `98.87%` Rel Upper Bound) với **Hypergraph Neural Network (`tersibcop`)** giải quyết rất tốt vấn đề lan truyền lỗi biên thực thể, lọc sạch phần lớn `2.647` ứng viên nhiễu (`Ent F1 = 73.45 ± 0.65`), và đạt hiệu năng cao nhất trên các câu giàu cấu trúc song song (`CONJUNCTION`: `Rel F1 = 60.59%`, `Rel+ = 47.09%`), câu cuối abstract (`Rel F1 = 60.98%`, `Rel+ = 46.83%`) và các quan hệ đối xứng (`COMPARE = 67.61%`).
 2. **Giới hạn thực tế đáng kể ở chỉ số khắt khe `Rel+ F1` (`41.70 ± 0.98`):** Hiệu quả cuối cùng bị kìm hãm mạnh bởi sự cộng hưởng của bốn yếu tố: (i) **mất cân bằng `>96%` lớp `NIL`** kéo Rel Recall xuống `49.43%` và làm sụp đổ các quan hệ hiếm ngữ nghĩa ngầm (`FEATURE-OF = 13.08%` Rel / `7.48%` Rel+); (ii) **thiếu ràng buộc nhất quán NER–RE** làm mất `22.7%` số quan hệ đúng khi chuyển từ `Rel` sang `Rel+`; (iii) **overfitting rất nặng** (`97.44%` Train vs `41.70%` Test) bị khuếch đại bởi lỗi `Sampler` không shuffle, `weight_decay = 0.0` và cơ chế chọn checkpoint trên 275 câu dev; và (iv) **suy giảm sâu trên các câu phức tạp** (câu `41+` tokens: `Rel+ = 33.15%`, thực thể `5+` tokens: `Ent = 63.00%`, lỗi gộp cụm giới từ `NP of/in NP`, thực thể lồng nhau: `48.77%`, khoảng cách `16+`: Recall `29.45%`).
-3. **Đánh giá tổng thể:** HGERE là một phương pháp có cơ sở thuật toán vững và đặc biệt mạnh trên các câu có cấu trúc quan hệ song song/dày đặc. Để phương pháp phát huy tối đa hiệu quả và ổn định trên các bộ dữ liệu khoa học nhỏ và mất cân bằng như SciERC, cần ưu tiên khắc phục các điểm nghẽn về **xáo trộn dữ liệu & regularization**, **cân bằng lớp `NIL`/lớp hiếm**, **giải mã nhất quán NER–RE**, và hoàn thiện chuỗi **ablation kiểm chứng** (`no-HGNN baseline`, `fp16` vs `bf16`, và đa backbone).
+3. **Đánh giá tổng thể & Đối chiếu Baseline truyền thống:** So với baseline **CRF + SVM** (`52.29%` Ent, `20.97%` Rel, `13.39%` Rel+ ở Predicted Entity Setting; `59.18%` ở Gold Entity Setting), **HGERE** chứng minh rõ lý do kiến trúc 2 giai đoạn dùng **High-Recall Span Pruner (`99.23%`) + SciBERT + Hypergraph** là thiết yếu: nó khắc phục triệt để tình trạng mất `60.9%` quan hệ do lỗi biên CRF NER và sự sụp đổ trên `33.4%` thực thể OOV. Tuy nhiên, CRF+SVM vẫn nhanh hơn `~14×` lúc huấn luyện (`3.7 phút` CPU vs `51–56 phút` GPU), suy luận chỉ `1.15s` và cho thấy khi có thực thể sạch kết hợp `class_weight="balanced"`, bộ phân loại tuyến tính đạt `59.18%` (riêng `FEATURE-OF = 39.34%`). Để HGERE phát huy tối đa hiệu quả trên SciERC, cần ưu tiên khắc phục các điểm nghẽn về **xáo trộn dữ liệu & regularization**, **cân bằng lớp `NIL`/lớp hiếm**, **giải mã nhất quán NER–RE**, và hoàn thiện chuỗi **ablation kiểm chứng** (`no-HGNN baseline`, `fp16` vs `bf16`, và đa backbone).

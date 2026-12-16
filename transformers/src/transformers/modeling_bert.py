@@ -4354,13 +4354,16 @@ class BertForBaselines(BertPreTrainedModel):
 
 		outputs = (re_prediction_scores, ner_prediction_scores) + outputs[2:]  # Add hidden states and attention if they are here
 
+		re_prediction_scores = re_prediction_scores.float()
+		ner_prediction_scores = ner_prediction_scores.float()
+
 		if rel_labels is not None:
 			loss_fct_re = CrossEntropyLoss(ignore_index=-1,  weight=self.alpha.to(re_prediction_scores))
 			loss_fct_ner = CrossEntropyLoss(ignore_index=-1)
 			
 			if self.args.baseline in {'firstorder', 'mfvi', 'gnn'}:
-				re_loss = loss_fct_re(re_prediction_scores.view(-1, self.num_labels), rel_labels.view(-1))
-				ner_loss = loss_fct_ner(ner_prediction_scores.view(-1, self.num_ner_labels), ner_labels.view(-1))
+				re_loss = loss_fct_re(re_prediction_scores.reshape(-1, self.num_labels), rel_labels.reshape(-1))
+				ner_loss = loss_fct_ner(ner_prediction_scores.reshape(-1, self.num_ner_labels), ner_labels.reshape(-1))
 			else:
 				mask1d = get_ent_mask1d(ent_numbers)
 				selected_rel_labels = rel_labels.masked_select(mask1d.unsqueeze(-1)).reshape(bsz,-1)		# bsz x max_n_ent
@@ -4523,7 +4526,10 @@ class BertForHyperGNN(BertPreTrainedModel):
 
 		if rel_labels is not None:
 
-			loss_fct_re = CrossEntropyLoss(ignore_index=-1)
+			if getattr(self.args, 'use_alpha_weight', False):
+				loss_fct_re = CrossEntropyLoss(ignore_index=-1, weight=self.alpha.to(re_prediction_scores.device))
+			else:
+				loss_fct_re = CrossEntropyLoss(ignore_index=-1)
 			loss_fct_ner = CrossEntropyLoss(ignore_index=-1)
 			
 			re_loss = loss_fct_re(re_prediction_scores.reshape(-1, self.num_labels), rel_labels.reshape(-1))

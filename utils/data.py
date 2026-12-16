@@ -129,10 +129,11 @@ class Sampler(torch.utils.data.Sampler):
         # self.epoch = 1
 
     def __iter__(self):
-
-
-        # indices = [self.buckets[i] for i in torch.arange(self.n_samples).tolist()]
-        return iter(self.buckets[i] for i in torch.arange(self.n_samples).tolist())
+        if self.shuffle:
+            indices = torch.randperm(self.n_samples).tolist()
+        else:
+            indices = torch.arange(self.n_samples).tolist()
+        return iter(self.buckets[i] for i in indices)
 
     def __len__(self):
         return self.n_samples
@@ -493,7 +494,10 @@ class Dataset(Dataset):
                             if obj[1] > sub[1]:
                                 right += 1
 
-                        label = pos2label.get((sub[0], sub[1], obj[0], obj[1]), 0)
+                        if getattr(self.args, 'mask_diag', False) and sub[0] == obj[0] and sub[1] == obj[1]:
+                            label = -1
+                        else:
+                            label = pos2label.get((sub[0], sub[1], obj[0], obj[1]), 0)
                         
                         if right >= self.max_seq_length-1:                                
                             continue
@@ -684,7 +688,7 @@ class Dataset(Dataset):
         # e.g. buckets: [[0, 1], [2, 3], [4, 5], [6, 7], [8]] indicate which sents are in one batch.
         self.loader = DataLoader(
                                  dataset=self,
-                                 batch_sampler=sampler(buckets=self.buckets),
+                                 batch_sampler=sampler(buckets=self.buckets, shuffle=shuffle),
                                  num_workers=n_workers,
                                  collate_fn=self.collate_fn,
                                  pin_memory=pin_memory)

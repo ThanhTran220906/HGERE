@@ -219,6 +219,20 @@ def _make_grad_scaler(enabled):
     return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
+def _symmetric_kl(logits1, logits2, mask):
+    if not mask.any():
+        return logits1.new_tensor(0.0, dtype=torch.float32)
+    l1 = logits1[mask].float()
+    l2 = logits2[mask].float()
+    log_p1 = torch.nn.functional.log_softmax(l1, dim=-1)
+    log_p2 = torch.nn.functional.log_softmax(l2, dim=-1)
+    p1 = log_p1.exp()
+    p2 = log_p2.exp()
+    kl_12 = (p2 * (log_p2 - log_p1)).sum(dim=-1).mean()
+    kl_21 = (p1 * (log_p1 - log_p2)).sum(dim=-1).mean()
+    return 0.5 * (kl_12 + kl_21)
+
+
 def train(logger, args, model, tokenizer):
     """ Train the model """
     if args.local_rank in [-1, 0]:
@@ -442,10 +456,20 @@ def train(logger, args, model, tokenizer):
                     inputs[k] = v
             with _make_autocast(use_native_amp, amp_dtype):
                 outputs = model(**inputs)
+                if args.rdrop_alpha > 0.0:
+                    outputs2 = model(**inputs)
 
-            loss = outputs[0]  # model outputs are always tuple in pytorch-transformers (see doc)
-            re_loss = outputs[1]
-            ner_loss = outputs[2]
+            if args.rdrop_alpha > 0.0:
+                loss = 0.5 * (outputs[0] + outputs2[0])
+                re_loss = 0.5 * (outputs[1] + outputs2[1])
+                ner_loss = 0.5 * (outputs[2] + outputs2[2])
+                kl_re = _symmetric_kl(outputs[3], outputs2[3], inputs['rel_labels'] != -1)
+                kl_ner = _symmetric_kl(outputs[4], outputs2[4], inputs['ner_labels'] != -1)
+                loss = loss + args.rdrop_alpha * (kl_re + kl_ner)
+            else:
+                loss = outputs[0]  # model outputs are always tuple in pytorch-transformers (see doc)
+                re_loss = outputs[1]
+                ner_loss = outputs[2]
 
             if args.n_gpu > 1:
                 loss = loss.mean() # mean() to average on multi-gpu parallel training
@@ -702,8 +726,8 @@ def evaluate(logger, args, model, tokenizer, file_path, prefix="", do_test=False
 
                 rel_scores_c = scores_i.get(counter_relation, None)
                 assert rel_scores_c is not None, pdb.set_trace()
-                # if m2a_ner_label=='NIL' or m1a_ner_label=='NIL':
-                #     continue
+                if getattr(args, 'filter_nil_rel', False) and (sub_label == 'NIL' or obj_label == 'NIL'):
+                    continue
 
                 rel_scores = np.array(rel_scores)
                 rel_scores_c = np.array(rel_scores_c)
@@ -931,6 +955,10 @@ def main():
     parser.add_argument("--test_file",  default="test.json", type=str)
     parser.add_argument('--max_pair_length', type=int, default=64,  help="")
     parser.add_argument("--alpha", default=1.0, type=float)
+    parser.add_argument("--rdrop_alpha", default=0.0, type=float, help="R-Drop symmetric KL weight (0.0 disables R-Drop)")
+    parser.add_argument("--mask_diag", action="store_true", help="Mask diagonal sub==obj pairs with ignore_index=-1 in relation loss")
+    parser.add_argument("--use_alpha_weight", action="store_true", help="Apply self.alpha class weight to NIL in relation CrossEntropyLoss")
+    parser.add_argument("--filter_nil_rel", action="store_true", help="Filter predicted relations whose subject or object is predicted as NIL")
     parser.add_argument('--save_results', action='store_true')
     parser.add_argument('--no_test', action='store_true')
     parser.add_argument('--eval_logsoftmax', action='store_true')
